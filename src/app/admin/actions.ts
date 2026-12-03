@@ -7,7 +7,7 @@ import { redirect } from "next/navigation";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { del } from "@vercel/blob";
 import { db } from "@/db";
-import { items, media, pages, settings } from "@/db/schema";
+import { feedback, formSubmissions, items, media, pages, settings } from "@/db/schema";
 import {
   checkPassword,
   createSession,
@@ -18,6 +18,7 @@ import {
   setPassword,
 } from "@/lib/auth";
 import { getAnySection } from "@/lib/data";
+import { cleanFormConfig, EMPTY_FORM_CONFIG, defaultFormConfig, type FormConfig } from "@/lib/form-fields";
 import { DEFAULT_SETTINGS } from "@/lib/defaults";
 import { RESERVED_SUBDOMAINS, normalizeSubdomain } from "@/lib/hosts";
 import { detectPlatform } from "@/lib/platforms";
@@ -37,6 +38,9 @@ import { SITE_COOKIE, getCurrentSite, getSiteSlugs, type SiteContext } from "@/l
 import { createSite, deleteSite } from "@/lib/sites";
 import { isBlobUrl } from "@/lib/storage";
 import { cleanLinks, type ItemLink } from "@/lib/links";
+import { foldText } from "@/lib/format";
+import { parseCheatRows } from "@/lib/cheats";
+import { parseFileRows } from "@/lib/files";
 import { notifyItemChange, notifySearchEngines } from "@/lib/indexnow";
 import { isMlShortLink, isMlUrl, parseMlRef, type MlRef } from "@/lib/ml-ref";
 import { resolveShortLink, syncMlPrices } from "@/lib/mercadolibre";
@@ -238,6 +242,8 @@ export async function saveItemAction(_prev: FormState, formData: FormData): Prom
     unit: str(formData, "unit", 200),
     rating: Math.max(0, Math.min(5, Number(str(formData, "rating", 2)) || 0)),
     location: str(formData, "location", 500),
+    code: str(formData, "code", 200),
+    purpose: str(formData, "purpose", 300),
     featured: formData.get("featured") === "on",
     published: formData.get("published") === "on",
     updatedAt: new Date(),
@@ -296,6 +302,113 @@ export async function saveItemAction(_prev: FormState, formData: FormData): Prom
   redirect(`/admin/s/${section.key}?ok=${id ? "updated" : "created"}`);
 }
 
+/* ───────────── Trucos y listas de archivos: carga de una lista entera */
+export async function importListAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  await requireAdmin();
+  const site = await siteFor(formData);
+  if (!site) return { error: SITE_MISMATCH };
+  const key = str(formData, "section", 64);
+  const found = await getAnySection(key);
+  if (!found) return { error: "Sección inválida." };
+  const section = found.section;
+  const isCheats = section.layout === "cheats";
+  if (!isCheats && section.layout !== "files") return { error: "Esta página no es de trucos ni de listas de archivos." };
+
+  const what = isCheats ? "truco" : "archivo";
+  const group = str(formData, "game", 500);
+  if (!group) return { error: `Escribe o elige el nombre de ${isCheats ? "el juego" : "la lista"}.` };
+  const category = str(formData, "category", 160);
+  const raw = str(formData, "rows", 200000);
+
+  const rows: { name: string; detail: string; code: string; purpose: string }[] = isCheats
+    ? parseCheatRows(raw, group).map((r) => ({ name: "", detail: r.detail, code: r.code, purpose: r.purpose }))
+    : parseFileRows(raw, group).map((r) => ({ name: r.name, detail: r.detail, code: "", purpose: "" }));
+
+  if (rows.length === 0) {
+    return {
+      error: isCheats
+        ? "No se encontró ningún truco. Poné una línea por truco, con el código primero y separado por punto y coma (o pegá directo desde Excel)."
+        : "No se encontró ningún archivo. Poné una línea por archivo, con el nombre primero y separado por punto y coma (o pegá directo desde Excel).",
+    };
+  }
+  if (rows.length > 500) {
+    return { error: `Son demasiados ${what}s de una vez (máximo 500). Divide la lista en partes.` };
+  }
+
+  // Lo que ya está cargado en esa lista no se vuelve a agregar (así se puede pegar la lista completa de nuevo)
+  const existing = await db
+    .select({ code: items.code, purpose: items.purpose, content: items.content, subtitle: items.subtitle })
+    .from(items)
+    .where(and(eq(items.site, site.slug), eq(items.section, section.key), eq(items.title, group)));
+  const already = new Set(
+    existing
+      .filter((e) => (isCheats ? e.code.trim() : e.subtitle.trim()))
+      .map((e) => foldText(isCheats ? e.code : e.subtitle)),
+  );
+  const alreadyNotes = new Set(
+    existing.filter((e) => !e.code.trim()).map((e) => foldText(`${e.purpose}|${e.content}`)),
+  );
+  const fresh = isCheats
+    ? rows.filter((r) => (r.code ? !already.has(foldText(r.code)) : !alreadyNotes.has(foldText(`${r.purpose}|${r.detail}`))))
+    : rows.filter((r) => !already.has(foldText(r.name)));
+  const skipped = rows.length - fresh.length;
+  if (fresh.length === 0) {
+    return {
+      error: `Esos ${what}s ya están cargados en ${isCheats ? "este juego" : "esta lista"}. Si querés cambiarlos, editalos uno por uno.`,
+    };
+  }
+
+  const [last] = await db
+    .select({ sortOrder: items.sortOrder })
+    .from(items)
+    .where(and(eq(items.site, site.slug), eq(items.section, section.key)))
+    .orderBy(desc(items.sortOrder))
+    .limit(1);
+  const start = (last?.sortOrder ?? 0) + 1;
+
+  const created = await db
+    .insert(items)
+    .values(
+      fresh.map((r, i) => ({
+        site: site.slug,
+        section: section.key,
+        title: group,
+        subtitle: isCheats ? "" : r.name,
+        code: r.code,
+        purpose: r.purpose,
+        content: r.detail,
+        category,
+        categories: category ? [category] : [],
+        sortOrder: start + i,
+        published: true,
+      })),
+    )
+    .returning({ id: items.id });
+  refresh();
+  if (created[0]) await notifyItemChange({ id: created[0].id, site: site.slug, section: section.key, title: group });
+  redirect(`/admin/s/${section.key}?ok=lista&n=${fresh.length}&what=${what}${skipped > 0 ? `&skip=${skipped}` : ""}`);
+}
+
+/* ───────────── Opiniones: comentarios privados que dejan los visitantes */
+export async function toggleFeedbackReadAction(formData: FormData) {
+  await requireAdmin();
+  const id = Number(str(formData, "id", 20));
+  if (id) {
+    const [row] = await db.select({ read: feedback.read }).from(feedback).where(eq(feedback.id, id)).limit(1);
+    if (row) await db.update(feedback).set({ read: !row.read }).where(eq(feedback.id, id));
+  }
+  refresh();
+  redirect("/admin/opiniones");
+}
+
+export async function deleteFeedbackAction(formData: FormData) {
+  await requireAdmin();
+  const id = Number(str(formData, "id", 20));
+  if (id) await db.delete(feedback).where(eq(feedback.id, id));
+  refresh();
+  redirect("/admin/opiniones");
+}
+
 /* ───────────── Páginas personalizadas (tipo + ubicación en el menú) */
 const RESERVED_PATHS = new Set(["admin", "api", "_next", "images", "buscar", "favicon.ico", "icon.svg", "robots.txt", "sitemap.xml"]);
 
@@ -331,6 +444,17 @@ export async function saveCustomPageAction(_prev: FormState, formData: FormData)
   }
 
   const iconRaw = str(formData, "icon", 32);
+  // Definición del formulario (solo páginas de tipo “Formulario”): si el panel no la manda, no se toca
+  const rawForm = formData.get("form");
+  let form: FormConfig | undefined;
+  if (typeof rawForm === "string" && rawForm.trim()) {
+    try {
+      form = cleanFormConfig(JSON.parse(rawForm));
+      if (form.fields.length === 0) form = defaultFormConfig();
+    } catch {
+      form = { ...EMPTY_FORM_CONFIG, fields: [] };
+    }
+  }
   const values = {
     title,
     slug,
@@ -346,6 +470,7 @@ export async function saveCustomPageAction(_prev: FormState, formData: FormData)
     linkLabel: str(formData, "linkLabel", 200),
     links: parseLinks(formData),
     published: formData.get("published") === "on",
+    ...(pageType === "form" && form ? { form } : {}),
     updatedAt: new Date(),
   };
 
@@ -374,6 +499,7 @@ export async function saveCustomPageAction(_prev: FormState, formData: FormData)
   notifySearchEngines(site.slug, [path, "/"]);
   refresh();
   if (pageType === "page") redirect(`/admin/s/custom?ok=${id ? "updated" : "created"}`);
+  if (pageType === "form") redirect(`/admin/s/${customKey(savedId)}?ok=${id ? "pageUpdated" : "formCreated"}`);
   redirect(`/admin/s/${customKey(savedId)}?ok=${id ? "pageUpdated" : "pageCreated"}`);
 }
 
@@ -493,4 +619,24 @@ export async function deleteMediaAction(formData: FormData) {
     await db.delete(media).where(eq(media.id, id));
   }
   revalidatePath("/admin/medios");
+}
+
+/* ───────────── Formularios: respuestas de los visitantes (solo panel) */
+export async function toggleSubmissionReadAction(formData: FormData) {
+  await requireAdmin();
+  const id = Number(str(formData, "id", 20));
+  if (id) {
+    const [row] = await db.select({ read: formSubmissions.read }).from(formSubmissions).where(eq(formSubmissions.id, id)).limit(1);
+    if (row) await db.update(formSubmissions).set({ read: !row.read }).where(eq(formSubmissions.id, id));
+  }
+  const to = str(formData, "redirectTo", 200);
+  redirect(to.startsWith("/admin") ? to : "/admin/formularios");
+}
+
+export async function deleteSubmissionAction(formData: FormData) {
+  await requireAdmin();
+  const id = Number(str(formData, "id", 20));
+  if (id) await db.delete(formSubmissions).where(eq(formSubmissions.id, id));
+  const to = str(formData, "redirectTo", 200);
+  redirect(to.startsWith("/admin") ? to : "/admin/formularios");
 }

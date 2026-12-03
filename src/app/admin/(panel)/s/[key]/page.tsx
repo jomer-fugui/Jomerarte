@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import {
   ArrowDown,
   ArrowUp,
+  ClipboardList,
   ExternalLink,
   Eye,
   EyeOff,
@@ -13,12 +14,14 @@ import {
   Settings2,
   Star,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { getAnySection, getCustomSections, getItems, getMenuModel, getPageTexts, type CustomSection } from "@/lib/data";
 import { cn, excerpt, itemCategories, mediaThumb } from "@/lib/format";
 import { findMenuGroup } from "@/lib/nav";
 import { getPageDef, groupLabel, type PageDef } from "@/lib/sections";
 import { getCurrentSite } from "@/lib/site";
+import { countUnreadFeedback } from "@/lib/feedback";
 import { ConfirmButton } from "@/components/client";
 import { Icon } from "@/components/icons";
 import { CategorySettings } from "@/components/admin/CategorySettings";
@@ -33,6 +36,8 @@ const OK: Record<string, string> = {
   page: "Textos de la página guardados.",
   pageCreated: "¡Página creada! Ya aparece en el menú. Ahora agrega su contenido con el botón “Agregar”.",
   pageUpdated: "Página guardada.",
+  formCreated: "¡Formulario creado! Ya aparece en el menú. Revisá los campos con “Editar el formulario” y las respuestas van a llegar acá abajo.",
+  trucos: "Trucos importados. Ya se ven en la página.",
   categorias: "Orden y estilo de las categorías guardados.",
 };
 
@@ -41,9 +46,9 @@ export default async function AdminSectionPage({
   searchParams,
 }: {
   params: Promise<{ key: string }>;
-  searchParams: Promise<{ ok?: string }>;
+  searchParams: Promise<{ ok?: string; n?: string; skip?: string; what?: string }>;
 }) {
-  const [{ key }, { ok }, site] = await Promise.all([params, searchParams, getCurrentSite()]);
+  const [{ key }, { ok, n, skip, what }, site] = await Promise.all([params, searchParams, getCurrentSite()]);
   // Los subdominios solo tienen páginas personalizadas
   const staticDef = site.isMain || key === "custom" ? getPageDef(key) : undefined;
   // Las páginas principales (Servicios, Tienda…) no tienen lista propia: se editan en su pantalla
@@ -54,10 +59,11 @@ export default async function AdminSectionPage({
   const custom = found?.custom;
   const isCustomList = key === "custom";
 
-  const [pages, customs, menu] = await Promise.all([
+  const [pages, customs, menu, unread] = await Promise.all([
     getPageTexts(),
     isCustomList ? getCustomSections() : Promise.resolve<CustomSection[]>([]),
     getMenuModel(),
+    countUnreadFeedback(site.slug),
   ]);
   const text = pages[key];
   const navLabel = text?.navLabel ?? def.navLabel;
@@ -75,6 +81,10 @@ export default async function AdminSectionPage({
       ? `${custom.path} · ${custom.type.label} · en ${where(custom)}`
       : def.path;
   const isFixed = Boolean(staticDef) && !isCustomList;
+  /** La página de opiniones no tiene publicaciones: se arma con Google y los comentarios privados */
+  const isReviews = section?.layout === "reviews";
+  /** Página de tipo “Formulario”: no tiene lista, se configura en el editor de la página */
+  const isForm = section?.layout === "form";
   const fixedGroup = isFixed ? findMenuGroup(menu, key) : null;
   // En el sitio principal, el orden de las páginas nuevas se cambia en “Menú y orden” (junto con las predeterminadas)
   const canReorder = !(isCustomList && site.isMain);
@@ -109,7 +119,12 @@ export default async function AdminSectionPage({
               <ExternalLink className="h-4 w-4" /> Ver página
             </Link>
           )}
-          {section && (
+          {(section?.layout === "cheats" || section?.layout === "files") && (
+            <Link href={`/admin/s/${key}/importar`} className="btn-ghost">
+              <Upload className="h-4 w-4" /> {section.layout === "cheats" ? "Importar trucos" : "Importar archivos"}
+            </Link>
+          )}
+          {section && !isReviews && !isForm && (
             <Link href={addHref} className="btn-primary">
               <Plus className="h-4 w-4" /> {isCustomList ? "Crear página" : `Agregar ${section.itemLabel}`}
             </Link>
@@ -117,6 +132,12 @@ export default async function AdminSectionPage({
         </div>
       </div>
 
+      {ok === "lista" && Number(n) > 0 && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm text-emerald-200">
+          Se agregaron {Number(n)} {what === "archivo" ? "archivos" : `truco${Number(n) === 1 ? "" : "s"}`}.
+          {Number(skip) > 0 && ` Se saltearon ${Number(skip)} que ya estaban cargados en la misma lista.`}
+        </div>
+      )}
       {ok && OK[ok] && (
         <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm text-emerald-200">{OK[ok]}</div>
       )}
@@ -162,6 +183,66 @@ export default async function AdminSectionPage({
         </section>
       )}
 
+      {isReviews && (
+        <section className="card space-y-4 p-5">
+          <div>
+            <p className="font-display text-lg font-bold tracking-wide text-white uppercase">Cómo funciona esta página</p>
+            <p className="mt-1 text-sm text-zinc-400">
+              No se carga a mano: invita a tus clientes a dejar la reseña en tu ficha de Google (con botón y código QR para
+              imprimir) y muestra tus reseñas de Google si cargaste la clave. Además, quien no tiene cuenta de Google puede
+              dejarte un comentario privado, que aparece acá abajo.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Link href="/admin/opiniones" className="card card-hover flex items-center gap-3 p-4 text-sm text-zinc-300">
+              <Star className="h-5 w-5 shrink-0 text-accent-light" />
+              <span>
+                <strong className="block text-white">Comentarios recibidos</strong>
+                {unread > 0 ? `${unread} sin leer` : "Leer lo que dejaron los clientes"}
+              </span>
+            </Link>
+            <Link href="/admin/ajustes#opiniones" className="card card-hover flex items-center gap-3 p-4 text-sm text-zinc-300">
+              <Settings2 className="h-5 w-5 shrink-0 text-accent-light" />
+              <span>
+                <strong className="block text-white">Enlace de reseñas y Google</strong>
+                Pegar el enlace de “Pedir reseñas” y, si querés, el Place ID
+              </span>
+            </Link>
+          </div>
+        </section>
+      )}
+
+      {isForm && custom && (
+        <section className="card space-y-4 p-5">
+          <div>
+            <p className="font-display text-lg font-bold tracking-wide text-white uppercase">Cómo funciona este formulario</p>
+            <p className="mt-1 text-sm text-zinc-400">
+              Los campos se editan en la configuración de la página. Todo lo que completen los visitantes llega a
+              Formularios y queda solo para vos: no se publica en el sitio.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Link href={`/admin/s/custom/${custom.item.id}`} className="card card-hover flex items-center gap-3 p-4 text-sm text-zinc-300">
+              <Settings2 className="h-5 w-5 shrink-0 text-accent-light" />
+              <span>
+                <strong className="block text-white">Editar el formulario</strong>
+                Campos, campos obligatorios, desplegable de servicios y mensajes
+              </span>
+            </Link>
+            <Link
+              href={`/admin/formularios?f=${custom.key}`}
+              className="card card-hover flex items-center gap-3 p-4 text-sm text-zinc-300"
+            >
+              <ClipboardList className="h-5 w-5 shrink-0 text-accent-light" />
+              <span>
+                <strong className="block text-white">Ver las respuestas</strong>
+                Todo lo que enviaron los visitantes
+              </span>
+            </Link>
+          </div>
+        </section>
+      )}
+
       {section?.layout === "products" && (
         <Link href="/admin/mercadolibre" className="card card-hover flex flex-wrap items-center gap-3 p-4 text-sm text-zinc-300">
           <span className="rounded bg-[#FFE600] px-1.5 py-0.5 text-[10px] font-extrabold text-[#2D3277]">ML</span>
@@ -177,7 +258,7 @@ export default async function AdminSectionPage({
         <CategorySettings sectionKey={key} site={site.slug} categories={catList} options={text?.options ?? {}} />
       )}
 
-      {section && (
+      {section && !isReviews && !isForm && (
         <section className="card overflow-hidden">
           {list.length === 0 ? (
             <div className="p-10 text-center text-zinc-400">
@@ -193,9 +274,16 @@ export default async function AdminSectionPage({
                 const info = isCustomList ? infoById.get(it.id) : undefined;
                 const thumb = it.imageUrl ? mediaThumb(it.imageUrl) : null;
                 const publicHref = info ? info.path : section.detail ? itemPath(section.path, it) : section.path;
+                const isCheat = section.layout === "cheats";
+                const isFile = section.layout === "files";
                 const meta = info
                   ? `${info.type.label} · en ${where(info)} · ${info.path}`
-                  : [itemCategories(it).join(", "), it.subtitle, it.price].filter(Boolean).join(" · ") || excerpt(it.content, 90);
+                  : isCheat
+                    ? [it.code && `Código: ${it.code}`, it.purpose, itemCategories(it).join(", ")].filter(Boolean).join(" · ")
+                    : isFile
+                      ? [it.content, itemCategories(it).join(", ")].filter(Boolean).join(" · ")
+                      : [itemCategories(it).join(", "), it.subtitle, it.price].filter(Boolean).join(" · ") ||
+                        excerpt(it.content, 90);
                 return (
                   <li key={it.id} className={cn("flex items-center gap-3 p-3 sm:p-4", !it.published && "opacity-60")}>
                     {canReorder && (
@@ -240,7 +328,11 @@ export default async function AdminSectionPage({
                     </div>
                     <Link href={`/admin/s/${key}/${it.id}`} className="min-w-0 flex-1">
                       <p className="truncate font-semibold text-white hover:text-accent-light">
-                        {it.title || excerpt(it.content, 90) || "(sin título)"}
+                        {isCheat
+                          ? `${it.title || "(sin juego)"} — ${it.code || "sin código"}`
+                          : isFile
+                            ? `${it.title || "(sin lista)"} — ${it.subtitle || "sin nombre"}`
+                            : it.title || excerpt(it.content, 90) || "(sin título)"}
                       </p>
                       <p className="truncate text-xs text-zinc-500">{meta}</p>
                       <div className="mt-1 flex gap-1.5">

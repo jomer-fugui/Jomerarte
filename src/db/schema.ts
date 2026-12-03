@@ -11,6 +11,7 @@ import {
   timestamp,
   varchar,
 } from "drizzle-orm/pg-core";
+import type { FormAnswer, FormConfig } from "@/lib/form-fields";
 import type { ItemLink } from "@/lib/links";
 import type { MlInfo } from "@/lib/ml-ref";
 import type { PageOptions } from "@/lib/sections";
@@ -54,6 +55,10 @@ export const items = pgTable(
     unit: text("unit").notNull().default(""),
     rating: integer("rating").notNull().default(0),
     location: text("location").notNull().default(""),
+    /** Trucos de juegos: el código del truco (lo que se copia) */
+    code: text("code").notNull().default(""),
+    /** Trucos de juegos: para qué sirve el truco (ej: “Pack de armas 1”) */
+    purpose: text("purpose").notNull().default(""),
     /** Mercado Libre: código del producto, tipo (item = publicación · product = página de producto), si el precio se actualiza solo y el último resultado */
     mlId: varchar("ml_id", { length: 40 }).notNull().default(""),
     mlType: varchar("ml_type", { length: 10 }).notNull().default(""),
@@ -65,6 +70,8 @@ export const items = pgTable(
     icon: varchar("icon", { length: 32 }).notNull().default(""),
     /** Solo páginas personalizadas: orden y estilo de sus categorías */
     options: jsonb("options").$type<PageOptions>().notNull().default({}),
+    /** Solo páginas de tipo “Formulario”: campos que se muestran y mensajes de respuesta */
+    form: jsonb("form").$type<Partial<FormConfig>>().notNull().default({}),
     featured: boolean("featured").notNull().default(false),
     published: boolean("published").notNull().default(true),
     sortOrder: integer("sort_order").notNull().default(0),
@@ -102,6 +109,30 @@ export const settings = pgTable(
 );
 
 /**
+ * Comentarios que dejan los visitantes en la página de opiniones. Son privados: los ve solo el
+ * dueño del sitio en el panel (las reseñas públicas se escriben en Google, no acá).
+ */
+export const feedback = pgTable(
+  "feedback",
+  {
+    id: serial("id").primaryKey(),
+    /** "" = sitio principal; si no, el subdominio */
+    site: varchar("site", { length: 63 }).notNull().default(""),
+    name: text("name").notNull().default(""),
+    /** Email o WhatsApp, para poder responderle */
+    contact: text("contact").notNull().default(""),
+    /** Estrellas de 1 a 5 (0 = no eligió) */
+    rating: integer("rating").notNull().default(0),
+    message: text("message").notNull().default(""),
+    /** Página desde donde lo dejó (ej: /Opiniones) */
+    origin: text("origin").notNull().default(""),
+    read: boolean("read").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("feedback_site_idx").on(t.site, t.createdAt)],
+);
+
+/**
  * Archivos subidos (fotos, videos, audios, PDF). Se comparten entre todos los sitios.
  *  - Con Vercel Blob: se guarda solo la dirección pública en `url`.
  *  - Sin Blob: el archivo se guarda dentro de la base en `data`.
@@ -115,3 +146,27 @@ export const media = pgTable("media", {
   data: bytea("data"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Respuestas de las páginas de tipo “Formulario”. Son privadas: se leen solo en el panel.
+ * `answers` guarda los pares etiqueta / valor tal como estaban en ese momento, así una
+ * respuesta vieja se sigue leyendo bien aunque después cambien los campos.
+ */
+export const formSubmissions = pgTable(
+  "form_submissions",
+  {
+    id: serial("id").primaryKey(),
+    /** "" = sitio principal; si no, el subdominio */
+    site: varchar("site", { length: 63 }).notNull().default(""),
+    /** Número del registro de la página (items.id) */
+    formId: integer("form_id").notNull(),
+    /** Clave de la página (c12), para no depender del número */
+    formKey: varchar("form_key", { length: 64 }).notNull().default(""),
+    /** Dirección desde la que se envió (ej: /Contacto) */
+    page: text("page").notNull().default(""),
+    answers: jsonb("answers").$type<FormAnswer[]>().notNull().default([]),
+    read: boolean("read").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_submissions_site_idx").on(t.site, t.createdAt), index("form_submissions_form_idx").on(t.formId, t.createdAt)],
+);

@@ -21,9 +21,14 @@ import type { Item } from "@/lib/data";
 import type { Settings } from "@/lib/defaults";
 import { sortCategories, type SectionDef } from "@/lib/sections";
 import { cn, excerpt, foldText, formatDate, itemCategories, slugify } from "@/lib/format";
+import { buildNote, type CheatGame } from "@/lib/cheats";
+import type { FileGroup } from "@/lib/files";
+import { FileLists } from "./FileLists";
+import { ReviewsView } from "./ReviewsView";
 import { getPlatform } from "@/lib/platforms";
 import { formatMoney, mlDiscountPercent, mlStatusLabel } from "@/lib/ml-ref";
 import { CopyButton, Gallery, PrintButton } from "../client";
+import { CheatsTables } from "./CheatsTables";
 import { FilterableList } from "../FilterableList";
 import { LinkButtons } from "../LinkButtons";
 import { MediaPlayer } from "../media";
@@ -147,6 +152,14 @@ function CategoryLinks({ section, item, max = 99, small = false }: { section: Se
 
 export function SectionBody(props: ViewProps) {
   const { section, items, admin } = props;
+  // La página de opiniones no tiene publicaciones: se arma con la ficha de Google y el formulario
+  if (section.layout === "reviews") {
+    return <ReviewsView settings={props.settings} admin={admin} path={section.path} />;
+  }
+  // Los formularios se muestran completos en la página (SectionPage), no hay lista que armar
+  if (section.layout === "form") {
+    return null;
+  }
   if (items.length === 0) {
     return <EmptyState label={section.itemLabel} adminHref={admin ? `/admin/s/${section.key}/nuevo` : undefined} />;
   }
@@ -180,6 +193,10 @@ export function SectionBody(props: ViewProps) {
       return <PostsGrid {...props} />;
     case "prices":
       return <PricesTable {...props} />;
+    case "cheats":
+      return <CheatsTable {...props} />;
+    case "files":
+      return <FilesTable {...props} />;
     case "donations":
       return <DonationsList {...props} />;
     default:
@@ -499,7 +516,7 @@ function QuotesWall(props: ViewProps) {
       noun="frases"
       placeholder="Buscar frase o categoría…"
       render={(it) => {
-        const share = `“${it.content}” — Frases de un Hereje · jomerarte.com`;
+        const share = `“${it.content}” — Frases de un Hereje · frases.jomerarte.com`;
         return (
           <figure className="card relative mb-5 break-inside-avoid overflow-hidden p-6">
             <Quote className="h-8 w-8 text-accent" />
@@ -852,6 +869,147 @@ function PostsGrid(props: ViewProps) {
           </article>
         );
       }}
+    />
+  );
+}
+
+/* ───────────────────────── Trucos de juegos */
+/**
+ * Junta los trucos por juego: el nombre del juego viene en el título de cada truco.
+ * Un truco cargado sin código es la explicación de cómo se introducen los trucos de ese juego.
+ */
+function groupByGame(items: Item[]): CheatGame[] {
+  const games: CheatGame[] = [];
+  const byName = new Map<string, CheatGame>();
+  const notes = new Map<string, { purposes: string[]; details: string[] }>();
+  for (const it of items) {
+    const name = it.title.trim() || "Sin juego";
+    let game = byName.get(name);
+    if (!game) {
+      game = { name, note: null, rows: [] };
+      byName.set(name, game);
+      games.push(game);
+    }
+    if (!it.code.trim()) {
+      const note = notes.get(name) ?? { purposes: [], details: [] };
+      if (it.purpose.trim()) note.purposes.push(it.purpose);
+      if (it.content.trim()) note.details.push(it.content);
+      notes.set(name, note);
+      continue;
+    }
+    game.rows.push({
+      id: it.id,
+      code: it.code,
+      purpose: it.purpose,
+      detail: it.content,
+      cats: itemCategories(it),
+    });
+  }
+  for (const game of games) {
+    const note = notes.get(game.name);
+    if (note) game.note = buildNote(note.purposes, note.details);
+  }
+  // Un juego que solo tiene la explicación (sin trucos cargados todavía) no se muestra
+  return games.filter((g) => g.rows.length > 0);
+}
+
+function CheatsTable({ section, items, settings, category, query, preview }: ViewProps) {
+  const games = groupByGame(items);
+  if (preview) {
+    return (
+      <div className="grid gap-4 md:grid-cols-2">
+        {games.slice(0, 4).map((g) => (
+          <article key={g.name} className="card p-5">
+            <h3 className="font-display text-lg font-bold text-white">{g.name}</h3>
+            <p className="mb-2 text-xs text-zinc-500">
+              {g.rows.length} {g.rows.length === 1 ? "truco" : "trucos"}
+            </p>
+            {g.note && (
+              <p className="mb-2 line-clamp-2 text-xs text-zinc-400">{g.note.purpose || g.note.detail}</p>
+            )}
+            <ul className="space-y-1 text-sm">
+              {g.rows.slice(0, 3).map((r) => (
+                <li key={r.id} className="flex flex-wrap items-baseline gap-x-2">
+                  <code className="font-mono text-xs text-accent-light">{r.code}</code>
+                  <span className="text-zinc-400">{r.purpose}</span>
+                </li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </div>
+    );
+  }
+  // Las categorías se cuentan solo entre los trucos visibles (la explicación del juego no cuenta)
+  const counts = new Map<string, number>();
+  for (const g of games) for (const r of g.rows) for (const c of r.cats) counts.set(c, (counts.get(c) ?? 0) + 1);
+  const categories = sortCategories([...counts.keys()], (c) => counts.get(c) ?? 0, section.options);
+  return (
+    <CheatsTables
+      games={games}
+      categories={categories.map((c) => ({ name: c, count: counts.get(c) ?? 0 }))}
+      siteName={settings.siteName}
+      pageTitle={section.title}
+      initialQuery={query ?? ""}
+      initialCat={category ?? ""}
+    />
+  );
+}
+
+/* ───────────────────────── Listas de archivos */
+/** Junta los archivos por lista: el nombre de la lista viene en el título de cada archivo. */
+function groupByList(items: Item[]): FileGroup[] {
+  const groups: FileGroup[] = [];
+  const byName = new Map<string, FileGroup>();
+  for (const it of items) {
+    const name = it.title.trim() || "Sin lista";
+    let group = byName.get(name);
+    if (!group) {
+      group = { name, rows: [] };
+      byName.set(name, group);
+      groups.push(group);
+    }
+    const file = it.subtitle.trim();
+    if (!file) continue;
+    group.rows.push({ id: it.id, name: file, detail: it.content, cats: itemCategories(it) });
+  }
+  return groups.filter((g) => g.rows.length > 0);
+}
+
+function FilesTable({ section, items, settings, category, query, preview }: ViewProps) {
+  const groups = groupByList(items);
+  if (preview) {
+    return (
+      <div className="grid gap-4 md:grid-cols-2">
+        {groups.slice(0, 4).map((g) => (
+          <article key={g.name} className="card p-5">
+            <h3 className="font-display text-lg font-bold text-white">{g.name}</h3>
+            <p className="mb-2 text-xs text-zinc-500">
+              {g.rows.length} {g.rows.length === 1 ? "archivo" : "archivos"}
+            </p>
+            <ul className="space-y-1 text-sm text-zinc-400">
+              {g.rows.slice(0, 3).map((r) => (
+                <li key={r.id} className="truncate font-mono text-xs">
+                  {r.name}
+                </li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </div>
+    );
+  }
+  const counts = new Map<string, number>();
+  for (const g of groups) for (const r of g.rows) for (const c of r.cats) counts.set(c, (counts.get(c) ?? 0) + 1);
+  const categories = sortCategories([...counts.keys()], (c) => counts.get(c) ?? 0, section.options);
+  return (
+    <FileLists
+      groups={groups}
+      categories={categories.map((c) => ({ name: c, count: counts.get(c) ?? 0 }))}
+      siteName={settings.siteName}
+      pageTitle={section.title}
+      initialQuery={query ?? ""}
+      initialCat={category ?? ""}
     />
   );
 }

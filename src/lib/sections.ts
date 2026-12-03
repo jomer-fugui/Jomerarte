@@ -14,6 +14,8 @@ export type FieldKey =
   | "rating"
   | "location"
   | "links"
+  | "code"
+  | "purpose"
   | "slug";
 
 export type Layout =
@@ -33,6 +35,10 @@ export type Layout =
   | "prices"
   | "donations"
   | "games"
+  | "cheats"
+  | "files"
+  | "reviews"
+  | "form"
   | "custom";
 
 export type GroupKey =
@@ -166,6 +172,44 @@ const PRICE_FIELDS = (what: string): SectionDef["fields"] => ({
   unit: "Unidad (ej: por boca, por hora, rollo)",
   price: "Precio",
 });
+
+/** Trucos de juegos: el código que se copia y “para qué sirve” */
+const CHEAT_FIELDS: SectionDef["fields"] = {
+  title: "Nombre del juego (ej: GTA San Andreas (PC))",
+  code: "Código del truco (lo que se copia)",
+  purpose: "Para qué sirve (ej: Pack de armas 1)",
+  content: "Detalle del truco (qué incluye, cómo se usa)",
+  category: "Categoría (puedes elegir varias)",
+};
+
+/** Lista de archivos: un nombre por fila y su detalle */
+const FILE_FIELDS: SectionDef["fields"] = {
+  title: "Lista o grupo (ej: Lista de juegos para Windows)",
+  subtitle: "Nombre del archivo",
+  content: "Detalle (opcional: para qué sirve, versión, tamaño…)",
+  category: "Categoría (opcional)",
+};
+
+export const FILE_CATEGORIES = [
+  "Juegos",
+  "Programas",
+  "Sistema operativo",
+  "Música",
+  "Videos",
+  "Libros",
+  "Otros",
+];
+
+export const CHEAT_CATEGORIES = [
+  "Armas",
+  "Vida y salud",
+  "Vehículos",
+  "Dinero",
+  "Policía",
+  "Personaje",
+  "Mundo y clima",
+  "Ajustes del juego",
+];
 
 export const FRASES_CATEGORIES = [
   "Ego",
@@ -612,6 +656,19 @@ export const SECTIONS: SectionDef[] = [
   },
   // ───────────── Más
   {
+    key: "opiniones",
+    path: "/Opiniones",
+    group: "mas",
+    navLabel: "Opiniones",
+    title: "Opiniones",
+    intro:
+      "¿Cómo te fue con mi trabajo? Dejá tu reseña en Google (así la ven todos) o contame por privado qué te pareció el servicio.",
+    layout: "reviews",
+    icon: "star",
+    itemLabel: "opinión",
+    fields: {},
+  },
+  {
     key: "mis-paginas",
     path: "/MisPaginas",
     group: "mas",
@@ -928,6 +985,24 @@ export const PAGE_TYPES: PageTypeDef[] = [
     fields: {},
   },
   {
+    key: "form",
+    label: "Formulario",
+    description:
+      "Una página con un formulario hecho a tu medida: elegís los campos (texto, email, teléfono, desplegable de servicios, fecha) y las respuestas te llegan al panel. Sirve igual en el sitio principal y en los subdominios.",
+    icon: "chat",
+    itemLabel: "respuesta",
+    fields: {},
+  },
+  {
+    key: "reviews",
+    label: "Opiniones",
+    description:
+      "Página para que tus clientes dejen la reseña en tu ficha de Google (con botón y código QR para imprimir) y, si no tienen cuenta de Google, te cuenten por privado cómo les fue. El enlace de “Pedir reseñas” se carga en Ajustes → Opiniones.",
+    icon: "star",
+    itemLabel: "opinión",
+    fields: {},
+  },
+  {
     key: "games",
     label: "Juegos",
     description:
@@ -937,6 +1012,26 @@ export const PAGE_TYPES: PageTypeDef[] = [
     fields: GAME_FIELDS,
     categories: GAME_CATEGORIES,
     detail: true,
+  },
+  {
+    key: "cheats",
+    label: "Trucos de juegos",
+    description:
+      "Un cuadro por juego con todos sus trucos: código, para qué sirve y detalle. Se pueden copiar de a uno o todos juntos, buscar por código o por para qué sirve, imprimir o guardar en PDF y descargar como archivo de texto.",
+    icon: "gamepad",
+    itemLabel: "truco",
+    fields: CHEAT_FIELDS,
+    categories: CHEAT_CATEGORIES,
+  },
+  {
+    key: "files",
+    label: "Lista de archivos",
+    description:
+      "Listas desplegables con nombres de archivos y su detalle, agrupadas por lista o carpeta. El visitante puede copiar cada nombre, descargar la lista completa en un archivo de texto o imprimirla / guardarla en PDF.",
+    icon: "list",
+    itemLabel: "archivo",
+    fields: FILE_FIELDS,
+    categories: FILE_CATEGORIES,
   },
   {
     key: "recommend",
